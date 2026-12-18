@@ -193,3 +193,34 @@ func isWrapped(err, target error) bool {
 	}
 	return false
 }
+
+// Upper-era wrap: a seconds field that sits just past +2^31 from the
+// anchor must fold BACKWARD (previous era), the mirror of the 2036
+// "early field" case above.
+func TestEraUpperWrap(t *testing.T) {
+	anchor := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	// raw seconds value 2^31+1 ahead of the anchor's NTP seconds,
+	// truncated to the 32-bit wire field
+	secs := uint32(uint64(anchor.Unix()+ntpEraOffset) + (1 << 31) + 1)
+	ts := Timestamp(uint64(secs) << 32)
+	got := ts.Time(anchor)
+	// expected: anchor - (2^31 - 1) seconds (one less than half-range back)
+	want := anchor.Add(-(time.Duration(1<<31-1) * time.Second))
+	if d := got.Sub(want); d > time.Second/1000 || d < -time.Second/1000 {
+		t.Errorf("upper wrap resolved to %v, want %v (drift %v)", got, want, d)
+	}
+}
+
+// A KOD code with embedded NUL padding ("RA\0\0") yields the printable
+// prefix — zero bytes are skipped, not rejected as unprintable.
+func TestKoDCodeZeroPadding(t *testing.T) {
+	p := &Packet{RefID: 0x5241_0000} // "RA\0\0"
+	if got := p.KoDCode(); got != "RA" {
+		t.Errorf("KoDCode = %q, want \"RA\"", got)
+	}
+	// all-zero RefID yields empty string, not unprintable rejection
+	p2 := &Packet{RefID: 0}
+	if got := p2.KoDCode(); got != "" {
+		t.Errorf("zero RefID KoDCode = %q, want empty", got)
+	}
+}

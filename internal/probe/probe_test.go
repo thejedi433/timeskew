@@ -177,3 +177,59 @@ func TestValidHostnameEdges(t *testing.T) {
 		t.Error("254-char hostname accepted")
 	}
 }
+
+// Query with a malformed server spec must fail at validation, before
+// any socket is opened.
+func TestQueryInvalidServer(t *testing.T) {
+	res := Query(context.Background(), "!!bad!!", time.Second, time.Now)
+	if res.OK || res.Err == "" {
+		t.Errorf("invalid server accepted: %+v", res)
+	}
+}
+
+// A full 48-byte payload that is not a valid SNTP reply (mode 7) must
+// surface the Decode error, distinct from the exchange-level short-read
+// path.
+func TestQueryDecodeError(t *testing.T) {
+	addr, stop := startFake(t, func(sntp.Timestamp, time.Time) []byte {
+		b := make([]byte, sntp.PacketLen)
+		b[0] = 0xFF // LI=3 VN=7 Mode=7: invalid mode for a response
+		return b
+	})
+	defer stop()
+	res := Query(context.Background(), addr, 500*time.Millisecond, time.Now)
+	if res.OK || res.Err == "" {
+		t.Errorf("invalid packet accepted: %+v", res)
+	}
+}
+
+// validHostname: labels may not start or end with a hyphen (either end).
+func TestValidHostnameHyphens(t *testing.T) {
+	for _, bad := range []string{"-a.example.com", "a-.example.com", "example-.com"} {
+		if validHostname(bad) {
+			t.Errorf("validHostname(%q) = true, want false", bad)
+		}
+	}
+	if !validHostname("a-b.example.com") {
+		t.Error("interior hyphen rejected")
+	}
+}
+
+// The socket deadline must clamp to the CONTEXT deadline when the ctx
+// deadline is sooner than the -timeout flag: a dropping server must fail
+// at ~the ctx deadline, not the longer socket timeout.
+func TestExchangeCtxDeadlineClamp(t *testing.T) {
+	addr, stop := startFake(t, func(sntp.Timestamp, time.Time) []byte { return nil })
+	defer stop()
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res := Query(ctx, addr, 10*time.Second, time.Now)
+	el := time.Since(start)
+	if res.OK {
+		t.Fatal("dropped-packet exchange returned OK")
+	}
+	if el > 3*time.Second {
+		t.Errorf("took %v; ctx deadline did not clamp the 10s timeout", el)
+	}
+}
